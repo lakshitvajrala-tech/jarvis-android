@@ -167,6 +167,8 @@ select.field option{background:#0a1630;color:#e8f7ff}
 .sheet .note{font-size:12px;color:var(--mute);line-height:1.5;margin:0}
 .sheet h2{margin:0;font:600 16px/1.2 'Space Grotesk',sans-serif;letter-spacing:.12em;text-transform:uppercase;color:var(--ice)}
 .sheetrow{display:flex;gap:10px}
+.meter{flex:1;height:10px;align-self:center;border-radius:6px;background:rgba(125,211,252,.15);overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--cyan),var(--blue));transition:width .08s}
 .probe{font-size:12.5px;line-height:1.5;color:var(--ice);min-height:18px}
 
 /* ---------- lite mode and reduced motion ---------- */
@@ -267,6 +269,8 @@ select.field option{background:#0a1630;color:#e8f7ff}
    </select>
   </label>
   <p class="note">The browser can only listen in one language at a time. Gemini audio detects Telugu, Hindi and English by itself.</p>
+  <div class="sheetrow"><button class="chipbtn" id="btnMicTest">Test microphone</button><div class="meter" aria-hidden="true"><i id="meterFill"></i></div></div>
+  <div class="probe" id="micOut" role="status"></div>
 
   <label>Voice output
    <select class="field" id="setVout">
@@ -403,8 +407,8 @@ async function probe(){
 }
 function inputMode(){
  const canRec=!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&window.MediaRecorder);
- if(cfg.vin==='browser')return 'browser';
- if(features.voice&&features.chat&&canRec)return 'gemini';
+ if(cfg.vin!=='browser'&&features.voice&&features.chat&&canRec)return 'gemini';
+ if(!SR&&canRec)return 'record-demo'; /* browser cannot transcribe: record and play back to prove the mic works */
  return 'browser';
 }
 function outputMode(){
@@ -417,7 +421,8 @@ function updateSystem(){
  else if(features.reachable&&features.chat){dB.className='dot ok';vB.textContent='Gemini';}
  else if(features.reachable){dB.className='dot warn';vB.textContent='No AI key';}
  else{dB.className='dot bad';vB.textContent='Unreachable';}
- $('vVin').textContent=inputMode()==='gemini'?'Gemini audio':(SR?'Browser ('+cfg.mlang+')':'Not supported');
+ const im=inputMode();
+ $('vVin').textContent=im==='gemini'?'Gemini audio':im==='record-demo'?'Mic test (play back)':(SR?'Browser ('+cfg.mlang+')':'Not supported');
  $('vVout').textContent=outputMode()==='eleven'?'ElevenLabs':('Browser'+(!features.tts&&cfg.api?' (ElevenLabs not ready)':''));
  const po=$('probeOut');if(po)po.textContent=features.note;
 }
@@ -573,8 +578,7 @@ async function startRecording(){
  try{
   recStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
  }catch(e){
-  setState('idle');
-  addMessage('sys','Microphone blocked ('+(e.name||'error')+'). Allow microphone access for this site, or type instead.');
+  micProblem(e.name||'error');
   return;
  }
  const mime=pickMime();
@@ -622,6 +626,14 @@ async function onRecStop(){
  const type=(rec&&rec.mimeType)||'audio/webm';
  const blob=new Blob(recChunks,{type:type});recChunks=[];rec=null;
  if(recCancel||blob.size<1500){if(state==='listening')setState('idle');if(!recCancel)setHint('That was too short. Try again.');return;}
+ if(inputMode()==='record-demo'){
+  const url=URL.createObjectURL(blob);const a=new Audio();a._url=url;a.src=url;audioEl=a;
+  a.onplay=()=>setState('speaking');
+  a.onended=()=>{stopAudioOnly();setState('idle');};
+  addMessage('sys','Microphone works. Playing back your recording. (This browser cannot transcribe speech; connect the backend for Gemini audio.)');
+  a.play().catch(()=>{stopAudioOnly();setState('idle');});
+  return;
+ }
  if(busy)return;
  busy=true;setState('thinking');
  try{
@@ -654,17 +666,46 @@ if(SR){
   if(r.isFinal){setHint('Heard: '+text);sendText(text);}
   else setHint('…'+text);
  };
- recognition.onerror=e=>{setHint('Microphone: '+e.error);if(state==='listening')setState('idle');setHint('Microphone: '+e.error);};
+ recognition.onerror=e=>{micProblem(e.error);};
  recognition.onend=()=>{if(state==='listening')setState('idle');};
 }
-function startBrowserSR(){
+const MIC_HELP={
+ NotAllowedError:'Microphone is blocked. In Chrome tap the lock icon next to the address, choose Permissions, set Microphone to Allow, then reload. On Android also check Settings, Apps, Chrome, Permissions, Microphone.',
+ SecurityError:'The browser refused microphone access for this page.',
+ NotFoundError:'No microphone was found on this device.',
+ NotReadableError:'Another app is using the microphone. Close it and try again.',
+ 'not-allowed':'Microphone or speech recognition is blocked. Allow the microphone for this site (lock icon next to the address) and reload.',
+ 'service-not-allowed':'Speech recognition is turned off for this browser. Try Chrome, or use Test microphone in Settings.',
+ 'audio-capture':'No microphone was found on this device.',
+ 'network':'Browser speech recognition needs an internet connection, because it uses Google\'s servers.',
+ 'language-not-supported':'That recognition language is not supported here. Pick another in Settings.'
+};
+function micMsg(code){
+ let m=MIC_HELP[code]||('Microphone problem: '+code+'.');
+ if(!window.isSecureContext)m='The microphone needs a secure page (https:// or localhost), but this page is on '+location.protocol+'. Open the GitHub Pages link instead. ';
+ else if(location.protocol==='file:'&&(code==='not-allowed'||code==='service-not-allowed'))m+=' Pages opened from a file often cannot use speech recognition; try the GitHub Pages link or a local server.';
+ return m;
+}
+function micProblem(code){
+ if(state==='listening'||state==='thinking')setState('idle');
+ if(code==='aborted')return;
+ if(code==='no-speech'){setHint("I didn't hear anything. Tap the mic and try again.");return;}
+ addMessage('sys',micMsg(code));
+}
+async function startBrowserSR(){
  if(!recognition){setHint('Voice recognition is not supported in this browser. Please try an updated Chrome, or type.');return;}
+ if(!window.isSecureContext){micProblem('insecure');return;}
+ if(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia){
+  /* ask for permission first so the browser shows its prompt and we can report a clear reason if it is refused */
+  try{const s=await navigator.mediaDevices.getUserMedia({audio:true});s.getTracks().forEach(t=>t.stop());}
+  catch(e){micProblem(e.name||'error');return;}
+ }
  recognition.lang=cfg.mlang;
  try{recognition.start();}catch(e){setHint('Please wait and try again.');}
 }
 
 /* ---------- controls ---------- */
-function startListening(){inputMode()==='gemini'?startRecording():startBrowserSR();}
+function startListening(){const m=inputMode();(m==='gemini'||m==='record-demo')?startRecording():startBrowserSR();}
 function stopListening(){
  if(rec&&rec.state==='recording'){try{rec.stop();}catch(e){}return;}
  if(recognition){try{recognition.stop();}catch(e){}}
@@ -716,6 +757,35 @@ $('btnTest').onclick=async()=>{
  cfg.api=v;$('probeOut').textContent='Testing…';await probe();
 };
 $('btnClear').onclick=()=>{msgsEl.textContent='';history.length=0;noteLang('');addMessage('jarvis','Conversation cleared.');};
+
+/* Test microphone: asks permission, shows a live level for 4 seconds. Works with or without a backend. */
+$('btnMicTest').onclick=async()=>{
+ const out=$('micOut'),fill=$('meterFill');
+ if(!window.isSecureContext){out.textContent=micMsg('insecure');return;}
+ if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)){out.textContent='This browser has no microphone API.';return;}
+ let s;
+ try{s=await navigator.mediaDevices.getUserMedia({audio:true});}
+ catch(e){out.textContent=micMsg(e.name||'error');return;}
+ const label=(s.getAudioTracks()[0]&&s.getAudioTracks()[0].label)||'microphone';
+ out.textContent='Microphone allowed ('+label+'). Say something…';
+ let ac=null,peak=0;
+ try{
+  const AC=window.AudioContext||window.webkitAudioContext;ac=new AC();
+  const an=ac.createAnalyser();an.fftSize=512;ac.createMediaStreamSource(s).connect(an);
+  const buf=new Uint8Array(an.fftSize);const t0=performance.now();
+  await new Promise(done=>{
+   const tick=()=>{
+    an.getByteTimeDomainData(buf);let sum=0;for(let i=0;i<buf.length;i++){const x=(buf[i]-128)/128;sum+=x*x;}
+    const rms=Math.sqrt(sum/buf.length);peak=Math.max(peak,rms);
+    fill.style.width=Math.min(100,rms*600)+'%';
+    if(performance.now()-t0<4000)requestAnimationFrame(tick);else done();
+   };tick();
+  });
+ }catch(e){/* meter is cosmetic */}
+ s.getTracks().forEach(t=>t.stop());if(ac){try{ac.close();}catch(e){}}
+ fill.style.width='0';
+ out.textContent=peak>0.02?'Microphone works ('+label+'). Peak level '+Math.round(Math.min(1,peak*6)*100)+'%.':'Allowed, but no sound was heard. Check that the microphone is not muted.';
+};
 
 /* ---------- start ---------- */
 applyLite();
