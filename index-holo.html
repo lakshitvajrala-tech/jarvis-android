@@ -269,6 +269,13 @@ select.field option{background:#0a1630;color:#e8f7ff}
    </select>
   </label>
   <p class="note">The browser can only listen in one language at a time. Gemini audio detects Telugu, Hindi and English by itself.</p>
+  <label>Telugu transcript style
+   <select class="field" id="setTstyle">
+    <option value="tanglish">Tanglish (Roman letters, converted)</option>
+    <option value="script">Telugu script (as recognised)</option>
+   </select>
+  </label>
+  <p class="note">Recognition is done by the browser in Telugu (te-IN) and returns Telugu script. Tanglish is made afterwards by a simple spelling converter inside this page: that is transliteration, not recognition. It may spell words differently from how you would type them, and Telugu-script English words are only fixed if they are in its small word list. Replies are not converted.</p>
   <div class="sheetrow"><button class="chipbtn" id="btnMicTest">Test microphone</button><div class="meter" aria-hidden="true"><i id="meterFill"></i></div></div>
   <div class="probe" id="micOut" role="status"></div>
 
@@ -307,7 +314,7 @@ const store={
  get(k,d){try{const v=localStorage.getItem('jarvis.'+k);return v===null?d:JSON.parse(v)}catch(e){return d}},
  set(k,v){try{localStorage.setItem('jarvis.'+k,JSON.stringify(v))}catch(e){}}
 };
-const cfg={api:store.get('api',''),vin:store.get('vin','auto'),vout:store.get('vout','auto'),mlang:store.get('mlang','en-IN'),showSpeech:store.get('showSpeech',true),lite:store.get('lite',false)};
+const cfg={api:store.get('api',''),vin:store.get('vin','auto'),vout:store.get('vout','auto'),mlang:store.get('mlang','te-IN'),tstyle:store.get('tstyle','tanglish'),showSpeech:store.get('showSpeech',true),lite:store.get('lite',false)};
 (function apiFromUrl(){
  try{
   const p=new URLSearchParams(location.search).get('api');
@@ -355,6 +362,71 @@ function detectLang(t){
 const LANG_LABEL={te:'తెలుగు',tanglish:'Tanglish',hi:'हिन्दी',hinglish:'Hinglish',en:'English'};
 const LANG_ATTR={te:'te',hi:'hi',tanglish:'en',hinglish:'en',en:'en'};
 function noteLang(l){document.querySelectorAll('#langs .lang').forEach(el=>el.classList.toggle('on',el.dataset.l===l));}
+/* ---------- Telugu script -> Roman Telugu ("Tanglish") ----------
+   IMPORTANT: this is TRANSLITERATION, not speech recognition. The browser recognises the speech
+   (te-IN) and returns Telugu script. This rule-based converter then respells that text in Roman letters.
+   It runs entirely inside this page, uses no network and no API, and cannot know how a particular person
+   would type a word. English words (Latin letters) are left exactly as recognised. */
+const TE_VOWEL={'అ':'a','ఆ':'aa','ఇ':'i','ఈ':'ee','ఉ':'u','ఊ':'oo','ఋ':'ru','ౠ':'roo','ఎ':'e','ఏ':'e','ఐ':'ai','ఒ':'o','ఓ':'o','ఔ':'au'};
+const TE_SIGN={'ా':'aa','ి':'i','ీ':'ee','ు':'u','ూ':'oo','ృ':'ru','ె':'e','ే':'e','ై':'ai','ొ':'o','ో':'o','ౌ':'au'};
+const TE_CONS={'క':'k','ఖ':'kh','గ':'g','ఘ':'gh','ఙ':'ng','చ':'ch','ఛ':'chh','జ':'j','ఝ':'jh','ఞ':'ny','ట':'t','ఠ':'th','డ':'d','ఢ':'dh','ణ':'n','త':'t','థ':'th','ద':'d','ధ':'dh','న':'n','ప':'p','ఫ':'ph','బ':'b','భ':'bh','మ':'m','య':'y','ర':'r','ఱ':'r','ల':'l','ళ':'l','వ':'v','శ':'sh','ష':'sh','స':'s','హ':'h'};
+const TE_DIGIT={'౦':'0','౧':'1','౨':'2','౩':'3','౪':'4','౫':'5','౬':'6','౭':'7','౮':'8','౯':'9'};
+const TE_NASAL_N=new Set('కఖగఘచఛజఝటఠడఢణతథదధన'.split(''));
+/* English words that speech recognition often writes in Telugu script. Matched exactly (spelling variants vary). */
+const TE_LOAN={
+ 'డౌట్':'doubt','మీటింగ్':'meeting','రిమైండర్':'reminder','క్లాస్':'class','క్లాసు':'class','ఎగ్జామ్':'exam','అసైన్మెంట్':'assignment',
+ 'ల్యాబ్':'lab','ఫోన్':'phone','మొబైల్':'mobile','కాలేజ్':'college','కాలేజీ':'college','టైమ్':'time','టైం':'time','ఓకే':'ok','సారీ':'sorry',
+ 'థాంక్స్':'thanks','ప్లీజ్':'please','బ్యాటరీ':'battery','మెసేజ్':'message','కాల్':'call','అలారం':'alarm','వాట్సాప్':'WhatsApp',
+ 'ఈమెయిల్':'email','షెడ్యూల్':'schedule','డెడ్లైన్':'deadline','టెస్ట్':'test','ప్రాజెక్ట్':'project','ఇంటర్నెట్':'internet','వైఫై':'wifi',
+ 'యాప్':'app','అప్డేట్':'update','నోట్స్':'notes','సబ్మిట్':'submit','లెక్చర్':'lecture','ప్రొఫెసర్':'professor','హాస్టల్':'hostel',
+ 'మెస్':'mess','లైబ్రరీ':'library','క్యాంపస్':'campus','ఈవెంట్':'event','ఆప్షనల్':'optional','ఇంపార్టెంట్':'important','ప్రాబ్లమ్':'problem',
+ 'హెల్ప్':'help','సెమిస్టర్':'semester','ల్యాప్టాప్':'laptop','చార్జర్':'charger','నెట్వర్క్':'network','పాస్వర్డ్':'password',
+ 'జీమెయిల్':'Gmail','గూగుల్':'Google','కాలెండర్':'calendar','టైమ్టేబుల్':'timetable','టాస్క్':'task','నోటిఫికేషన్':'notification',
+ 'రిజల్ట్':'result','మార్క్స్':'marks','అటెండెన్స్':'attendance','జార్విస్':'Jarvis'
+};
+const TE_SUFFIX=new Set(['కి','కు','ని','ను','లో','తో','గా','లు','ల','నే','కూడా','అని','ది']);
+function teWord(w){
+ w=w.replace(/జ్ఞ/g,'గ్న'); /* Telugu says "gna" for this conjunct */
+ let out='';
+ for(let i=0;i<w.length;i++){
+  const c=w[i];
+  if(TE_CONS[c]!==undefined){
+   out+=TE_CONS[c];
+   const n=w[i+1];
+   if(n==='్'){i++;}                          /* virama: no inherent vowel */
+   else if(TE_SIGN[n]!==undefined){out+=TE_SIGN[n];i++;}
+   else out+='a';                                    /* inherent vowel */
+  }else if(TE_VOWEL[c]!==undefined)out+=TE_VOWEL[c];
+  else if(c==='ం'||c==='ఁ'){               /* anusvara: n before most consonants (undi, ante), else m */
+   const nx=w[i+1];out+=(nx&&TE_NASAL_N.has(nx))?'n':'m';
+  }else if(c==='ః')out+='h';
+  else if(TE_DIGIT[c]!==undefined)out+=TE_DIGIT[c];
+  else if(c==='఼'||c==='ఽ'||c==='్'){}
+  else out+=c;
+ }
+ /* casual spelling: a final long aa in a word of 2+ syllables is usually written "a" (ela, kada, avuna) */
+ if(((out.match(/[aeiou]+/g)||[]).length>=2)&&/[^aeiou]aa$/.test(out))out=out.slice(0,-1);
+ return out;
+}
+function teToken(tok){
+ const t=tok.replace(/[‌‍]/g,'');
+ if(TE_LOAN[t])return TE_LOAN[t];
+ for(const k in TE_LOAN){
+  if(t.length>k.length&&t.startsWith(k)){const rest=t.slice(k.length);if(TE_SUFFIX.has(rest))return TE_LOAN[k]+' '+teWord(rest);}
+ }
+ return teWord(t);
+}
+function teToTanglish(text){
+ let out=String(text).replace(/[ఀ-౿‌‍]+/g,m=>teToken(m)).replace(/।/g,'.');
+ if(/^\s*[ఀ-౿]/.test(text))out=out.replace(/^(\s*)([a-z])/,(_,s,c)=>s+c.toUpperCase());
+ return out;
+}
+function shownTranscript(t){return(cfg.tstyle==='tanglish'&&/[ఀ-౿]/.test(t))?teToTanglish(t):t;}
+function handleRecognized(text){
+ const shown=shownTranscript(text);
+ if(shown!==text)sendText(text,{display:shown,heard:text,heardBy:'browser '+cfg.mlang});
+ else sendText(text);
+}
 function scriptOf(t){if(/[ఀ-౿]/.test(t))return 'te';if(/[ऀ-ॿ]/.test(t))return 'hi';return 'en';}
 
 /* ---------- chat rendering (textContent only, so replies can never inject HTML) ---------- */
@@ -364,13 +436,20 @@ function addMessage(role,text,meta){
  div.className='msg '+(role==='user'?'me':role==='sys'?'sys':'ai');
  if(role!=='sys'){
   const tag=document.createElement('span');tag.className='tag';
-  tag.textContent=(role==='user'?'You':'Jarvis')+(meta.lang?' · '+LANG_LABEL[meta.lang]:'');
+  tag.textContent=(role==='user'?'You':'Jarvis')+(meta.lang?' · '+LANG_LABEL[meta.lang]:'')+(meta.converted?' · converted':'');
   div.appendChild(tag);
  }
  const body=document.createElement('span');
  body.textContent=text;
  if(meta.lang)body.lang=LANG_ATTR[meta.lang];
  div.appendChild(body);
+ if(meta.heard){
+  /* what the recogniser actually returned, shown so conversion is never mistaken for recognition */
+  const hl=document.createElement('span');hl.className='speechline';hl.dataset.heard='1';
+  const hb=document.createElement('b');hb.textContent='HEARD · '+(meta.heardBy||'recognised');
+  const ht=document.createElement('span');ht.textContent=meta.heard;ht.lang='te';
+  hl.append(hb,ht);div.appendChild(hl);
+ }
  if(role==='jarvis'&&meta.speech&&meta.speech!==text){
   const sp=document.createElement('span');sp.className='speechline';sp.hidden=!cfg.showSpeech;sp.dataset.speech='1';
   const b=document.createElement('b');b.textContent='VOICE';
@@ -480,12 +559,14 @@ async function ask(text,lang){
 
 /* ---------- conversation ---------- */
 const history=[];let busy=false;
-async function sendText(raw){
+async function sendText(raw,opts){
  const text=String(raw||'').trim();
  if(!text||busy)return;
  busy=true;
- const lang=detectLang(text);noteLang(lang);
- addMessage('user',text,{lang:lang});history.push({role:'user',text:text});
+ /* opts.display: converted (Tanglish) text shown in the chat; the original recognised text is what the AI receives */
+ const conv=!!(opts&&opts.display);
+ const lang=conv?'tanglish':detectLang(text);noteLang(lang);
+ addMessage('user',conv?opts.display:text,{lang:lang,converted:conv,heard:conv?text:'',heardBy:conv?opts.heardBy:''});history.push({role:'user',text:text});
  setState('thinking');
  try{await deliver(await ask(text,lang));}
  catch(e){showError(e);}
@@ -642,8 +723,9 @@ async function onRecStop(){
   const d=await res.json();
   const transcript=String(d.transcript||'').trim();
   if(!transcript){setState('idle');addMessage('sys',"I couldn't make that out. Try again.");return;}
-  const ul=d.user_lang&&LANG_LABEL[d.user_lang]?d.user_lang:detectLang(transcript);
-  addMessage('user',transcript,{lang:ul});history.push({role:'user',text:transcript});noteLang(ul);
+  const shown=shownTranscript(transcript),conv=shown!==transcript;
+  const ul=conv?'tanglish':(d.user_lang&&LANG_LABEL[d.user_lang]?d.user_lang:detectLang(transcript));
+  addMessage('user',shown,{lang:ul,converted:conv,heard:conv?transcript:'',heardBy:'Gemini audio'});history.push({role:'user',text:transcript});noteLang(ul);
   await deliver(normalize(d));
  }catch(e){
   if(e instanceof ApiError&&(e.status===404||e.status===501)){features.voice=false;updateSystem();addMessage('sys','The backend has no voice endpoint yet. Switched to browser recognition.');}
@@ -663,8 +745,8 @@ if(SR){
  recognition.onresult=e=>{
   const r=e.results[e.results.length-1];
   const text=r[0].transcript;
-  if(r.isFinal){setHint('Heard: '+text);sendText(text);}
-  else setHint('…'+text);
+  if(r.isFinal)handleRecognized(text);
+  else setHint('…'+shownTranscript(text));
  };
  recognition.onerror=e=>{micProblem(e.error);};
  recognition.onend=()=>{if(state==='listening')setState('idle');};
@@ -732,7 +814,7 @@ input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing)sendMess
 /* ---------- settings sheet ---------- */
 const wrap=$('sheetWrap');
 function openSheet(){
- $('setApi').value=cfg.api;$('setVin').value=cfg.vin;$('setVout').value=cfg.vout;$('setMlang').value=cfg.mlang;
+ $('setApi').value=cfg.api;$('setVin').value=cfg.vin;$('setVout').value=cfg.vout;$('setMlang').value=cfg.mlang;$('setTstyle').value=cfg.tstyle;
  $('setSpeech').checked=cfg.showSpeech;$('setLite').checked=cfg.lite;
  wrap.hidden=false;$('btnClose').focus();updateSystem();
 }
@@ -740,7 +822,7 @@ function closeSheet(){
  let api=$('setApi').value.trim().replace(/\/+$/,'');
  if(api&&!/^https:\/\/[^\s/]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(api)){$('probeOut').textContent='Use a full https:// address (no path), or leave empty for demo mode.';return;}
  const changed=api!==cfg.api;
- cfg.api=api;cfg.vin=$('setVin').value;cfg.vout=$('setVout').value;cfg.mlang=$('setMlang').value;
+ cfg.api=api;cfg.vin=$('setVin').value;cfg.vout=$('setVout').value;cfg.mlang=$('setMlang').value;cfg.tstyle=$('setTstyle').value;
  cfg.showSpeech=$('setSpeech').checked;cfg.lite=$('setLite').checked;
  saveCfg();applyLite();applySpeechVisibility();
  wrap.hidden=true;$('btnSettings').focus();
