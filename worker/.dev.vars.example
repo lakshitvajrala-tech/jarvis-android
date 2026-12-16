@@ -1,6 +1,12 @@
 # Copy this file to `.dev.vars` for LOCAL development only.
-# `.dev.vars` is git-ignored. Never put real keys in this example file.
+# `.dev.vars` is git-ignored. Never put real keys or tokens in this example file.
 #
 # In production, set secrets with:
 #   cd worker && npx wrangler secret put GEMINI_API_KEY
+#   cd worker && npx wrangler secret put JARVIS_ACCESS_TOKEN
+#
+# JARVIS_ACCESS_TOKEN must be a long random string (at least 16 characters; 32+ recommended).
+# The Worker refuses /chat if it is missing or shorter than 16 characters, so leaving CHANGE_ME fails closed.
+# Example generator:  node -e "console.log(require(\"crypto\").randomBytes(24).toString(\"base64url\"))"
 GEMINI_API_KEY=your-gemini-key-here
+JARVIS_ACCESS_TOKEN=CHANGE_ME

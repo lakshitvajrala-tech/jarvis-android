@@ -1,25 +1,31 @@
 // JARVIS backend - Cloudflare Worker
-// Routes: GET /, GET /health, POST /chat
-// Secrets (never in Git): GEMINI_API_KEY  (set with `wrangler secret put`)
-// Vars (wrangler.jsonc):  ALLOWED_ORIGIN, GEMINI_MODEL, optional DEV_ORIGINS
+// Routes: GET /, GET /health (public), GET /auth-check, POST /chat (token required)
+// Secrets (never in Git), set with `wrangler secret put`:
+//   GEMINI_API_KEY        the AI provider key
+//   JARVIS_ACCESS_TOKEN   shared access token, at least 16 characters
+// Vars (wrangler.jsonc): ALLOWED_ORIGIN, GEMINI_MODEL, optional DEV_ORIGINS, optional PROVIDER
 
-const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+import { checkAuth, configuredToken } from "./auth.js";
+import {
+  MODES,
+  RESPONSE_SCHEMA,
+  buildSystemPrompt,
+  isValidLang,
+  isValidMode,
+  maxTokensFor,
+  parseModelReply,
+} from "./prompt.js";
+import { getProvider } from "./providers/index.js";
 
 const MAX_MESSAGE_CHARS = 2000;
 const MAX_HISTORY_TURNS = 10;
 const MAX_HISTORY_CHARS = 2000;
-const UPSTREAM_TIMEOUT_MS = 20000;
 
 // Best-effort per-isolate rate limit (resets when the isolate restarts).
+// It counts every protected request, including ones with a wrong token.
 const RATE_LIMIT = 20; // requests
 const RATE_WINDOW_MS = 60 * 1000; // per minute, per IP
 const hits = new Map();
-
-const SYSTEM_PROMPT =
-  "You are J.A.R.V.I.S., a calm, capable, slightly witty personal AI assistant " +
-  "for a user named Lakshit. Reply concisely (usually 1-3 sentences) because " +
-  "your replies are spoken aloud. Use plain text only: no markdown, bullet " +
-  "points, or emoji. If you are unsure, say so instead of guessing.";
 
 function allowedOrigins(env) {
   const list = [env.ALLOWED_ORIGIN];
@@ -33,7 +39,7 @@ function corsHeaders(origin, env) {
     ? {
         "Access-Control-Allow-Origin": origin,
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
         "Access-Control-Max-Age": "86400",
         Vary: "Origin",
       }
@@ -75,62 +81,74 @@ function buildContents(message, history) {
   return contents;
 }
 
-async function askGemini(env, message, history) {
-  const model = env.GEMINI_MODEL || "gemini-2.5-flash";
-  const url = `${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`;
-
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), UPSTREAM_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": env.GEMINI_API_KEY, // header, so it never lands in a URL/log
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: buildContents(message, history),
-        generationConfig: { temperature: 0.7, maxOutputTokens: 400 },
-      }),
-      signal: ctrl.signal,
-    });
-
-    if (!res.ok) {
-      // Log status only; never log the key or the full upstream body to the client.
-      console.error("Gemini error status:", res.status);
-      const code =
-        res.status === 404 ? "model_not_found"
-        : res.status === 429 ? "quota_exceeded"
-        : res.status === 400 || res.status === 403 ? "provider_rejected"
-        : "provider_error";
-      return { ok: false, code };
-    }
-
-    const data = await res.json();
-    const parts = data?.candidates?.[0]?.content?.parts;
-    const text = Array.isArray(parts)
-      ? parts.map((p) => p.text || "").join("").trim()
-      : "";
-    if (!text) return { ok: false, code: "empty_reply" };
-    return { ok: true, text };
-  } catch (err) {
-    console.error("Gemini fetch failed:", err && err.name);
-    return { ok: false, code: err && err.name === "AbortError" ? "timeout" : "network_error" };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 const ERROR_STATUS = {
   model_not_found: 502,
+  model_not_configured: 503,
   quota_exceeded: 429,
   provider_rejected: 502,
   provider_error: 502,
+  provider_unknown: 503,
   empty_reply: 502,
+  bad_model_output: 502,
   timeout: 504,
   network_error: 502,
 };
+
+// Common gate for protected routes: origin, rate limit, token. Returns a Response or null.
+async function guard(request, origin, env) {
+  if (!origin || !allowedOrigins(env).includes(origin)) {
+    return json({ error: "forbidden_origin" }, 403, origin, env);
+  }
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (rateLimited(ip)) return json({ error: "rate_limited" }, 429, origin, env);
+  const auth = await checkAuth(request, env);
+  if (!auth.ok) return json({ error: auth.code }, auth.status, origin, env);
+  return null;
+}
+
+async function handleChat(request, origin, env) {
+  const denied = await guard(request, origin, env);
+  if (denied) return denied;
+
+  const provider = getProvider(env);
+  if (!provider) return json({ error: "provider_unknown" }, 503, origin, env);
+  if (!provider.isConfigured(env)) return json({ error: "ai_not_configured" }, 503, origin, env);
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "invalid_json" }, 400, origin, env);
+  }
+  const message = typeof body?.message === "string" ? body.message.trim() : "";
+  if (!message) return json({ error: "empty_message" }, 400, origin, env);
+  if (message.length > MAX_MESSAGE_CHARS) return json({ error: "message_too_long" }, 413, origin, env);
+
+  const mode = body.mode === undefined || body.mode === null ? "chat" : body.mode;
+  if (!isValidMode(mode)) return json({ error: "invalid_mode" }, 400, origin, env);
+  const langHint = isValidLang(body.lang) ? body.lang : "";
+  const extra = body.profile && typeof body.profile === "object" ? body.profile.extra : "";
+
+  const system = buildSystemPrompt({ mode, extra, langHint });
+  const result = await provider.generate(env, {
+    system,
+    contents: buildContents(message, body.history),
+    maxTokens: maxTokensFor(mode),
+    schema: RESPONSE_SCHEMA,
+  });
+  if (!result.ok) {
+    return json({ error: result.code }, ERROR_STATUS[result.code] || 502, origin, env);
+  }
+
+  const parsed = parseModelReply(result.text);
+  if (parsed.structured) {
+    const out = { display: parsed.display, speech: parsed.speech, reply: parsed.display };
+    if (parsed.lang) out.lang = parsed.lang;
+    return json(out, 200, origin, env);
+  }
+  if (!parsed.reply) return json({ error: "bad_model_output" }, 502, origin, env);
+  return json({ reply: parsed.reply }, 200, origin, env);
+}
 
 export default {
   async fetch(request, env) {
@@ -142,42 +160,27 @@ export default {
     }
 
     if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
+      const provider = getProvider(env);
       return json(
-        { status: "JARVIS worker online", model: env.GEMINI_MODEL || null, ai_configured: Boolean(env.GEMINI_API_KEY) },
+        {
+          status: "JARVIS worker online",
+          model: provider ? provider.modelOf(env) : null,
+          ai_configured: provider ? provider.isConfigured(env) : false,
+          auth: configuredToken(env) ? "token" : "not_configured",
+          features: { chat: true, structured: true, modes: MODES, voice: false, tts: false },
+        },
         200, origin, env
       );
     }
 
+    // Lets the Settings "Test" button verify the token without calling the AI.
+    if (request.method === "GET" && url.pathname === "/auth-check") {
+      const denied = await guard(request, origin, env);
+      return denied || json({ ok: true }, 200, origin, env);
+    }
+
     if (request.method === "POST" && url.pathname === "/chat") {
-      // Browsers always send Origin on cross-origin POST; reject anything not on the allow-list.
-      if (!origin || !allowedOrigins(env).includes(origin)) {
-        return json({ error: "forbidden_origin" }, 403, origin, env);
-      }
-      if (!env.GEMINI_API_KEY) {
-        return json({ error: "ai_not_configured" }, 503, origin, env);
-      }
-      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-      if (rateLimited(ip)) {
-        return json({ error: "rate_limited" }, 429, origin, env);
-      }
-
-      let body;
-      try {
-        body = await request.json();
-      } catch {
-        return json({ error: "invalid_json" }, 400, origin, env);
-      }
-      const message = typeof body?.message === "string" ? body.message.trim() : "";
-      if (!message) return json({ error: "empty_message" }, 400, origin, env);
-      if (message.length > MAX_MESSAGE_CHARS) {
-        return json({ error: "message_too_long" }, 413, origin, env);
-      }
-
-      const result = await askGemini(env, message, body.history);
-      if (!result.ok) {
-        return json({ error: result.code }, ERROR_STATUS[result.code] || 502, origin, env);
-      }
-      return json({ reply: result.text }, 200, origin, env);
+      return handleChat(request, origin, env);
     }
 
     return json({ error: "not_found" }, 404, origin, env);

@@ -229,7 +229,7 @@ select.field option{background:#0a1630;color:#e8f7ff}
   </section>
 
   <section class="glass chat" aria-label="Conversation">
-   <div class="cap">Conversation</div>
+   <div class="cap" id="chatCap">Conversation</div>
    <div class="msgs" id="messages" role="log" aria-live="polite"></div>
    <div class="inputrow">
     <input class="field" id="userInput" aria-label="Type a message" placeholder="Type in any language…" autocomplete="off" enterkeyhint="send">
@@ -238,7 +238,7 @@ select.field option{background:#0a1630;color:#e8f7ff}
   </section>
 
  </main>
- <footer>JARVIS ANDROID · HOLO UI · PREVIEW 0.2</footer>
+ <footer>JARVIS ANDROID · HOLO UI · DEC 18 BASELINE</footer>
 </div>
 
 <div class="sheet-wrap" id="sheetWrap" hidden>
@@ -253,6 +253,25 @@ select.field option{background:#0a1630;color:#e8f7ff}
   </label>
   <div class="probe" id="probeOut"></div>
   <p class="note">This is only a web address, not a secret. Never paste API keys anywhere in this page. Leave empty for demo mode.</p>
+
+  <label>Access token (for your JARVIS backend)
+   <input class="field" id="setToken" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="the token you set as JARVIS_ACCESS_TOKEN">
+  </label>
+  <p class="note">The access token only unlocks your own backend. It is kept in this browser only, never in the page code. This is not an AI API key: never paste an AI key here.</p>
+
+  <label>Mode
+   <select class="field" id="setMode">
+    <option value="chat">Chat (everyday)</option>
+    <option value="study">Study Mode</option>
+    <option value="coding">Coding Mode</option>
+    <option value="assignment">Assignment Mode</option>
+    <option value="exam">Exam Preparation Mode</option>
+   </select>
+  </label>
+  <label>College notes (optional)
+   <textarea class="field" id="setCollege" rows="3" maxlength="600" style="resize:vertical;font:inherit" placeholder="Courses, timetable… only what you want JARVIS to know"></textarea>
+  </label>
+  <p class="note">College modes tell Gemini you are a first-year Engineering Physics student at IIT Ropar, plus the notes above. Chat mode sends none of this. Your conversation is saved only in this browser (last 200 messages); use Clear conversation to erase it.</p>
 
   <label>Voice input
    <select class="field" id="setVin">
@@ -286,6 +305,8 @@ select.field option{background:#0a1630;color:#e8f7ff}
     <option value="browser">Browser voice only</option>
    </select>
   </label>
+  <div class="sheetrow"><button class="chipbtn" id="btnVoiceTest">Test voice output</button></div>
+  <div class="probe" id="voiceOut" role="status"></div>
   <label class="check"><input type="checkbox" id="setSpeech"> Show the spoken (speech-text) version under replies</label>
   <label class="check"><input type="checkbox" id="setLite"> Lite mode (fewer effects, for slower phones)</label>
 
@@ -314,7 +335,11 @@ const store={
  get(k,d){try{const v=localStorage.getItem('jarvis.'+k);return v===null?d:JSON.parse(v)}catch(e){return d}},
  set(k,v){try{localStorage.setItem('jarvis.'+k,JSON.stringify(v))}catch(e){}}
 };
-const cfg={api:store.get('api',''),vin:store.get('vin','auto'),vout:store.get('vout','auto'),mlang:store.get('mlang','te-IN'),tstyle:store.get('tstyle','tanglish'),showSpeech:store.get('showSpeech',true),lite:store.get('lite',false)};
+const cfg={api:store.get('api',''),vin:store.get('vin','auto'),vout:store.get('vout','auto'),mlang:store.get('mlang','te-IN'),tstyle:store.get('tstyle','tanglish'),showSpeech:store.get('showSpeech',true),lite:store.get('lite',false),token:store.get('token',''),mode:store.get('mode','chat'),college:store.get('college','')};
+const MODES={chat:'Chat',study:'Study',coding:'Coding',assignment:'Assignment',exam:'Exam Prep'};
+if(!Object.prototype.hasOwnProperty.call(MODES,cfg.mode))cfg.mode='chat';
+if(typeof cfg.token!=='string')cfg.token='';
+if(typeof cfg.college!=='string')cfg.college='';
 (function apiFromUrl(){
  try{
   const p=new URLSearchParams(location.search).get('api');
@@ -520,13 +545,22 @@ const ERR_TEXT={
  forbidden_origin:'The backend does not allow this page address (ALLOWED_ORIGIN). If you are testing locally, add it to DEV_ORIGINS.',
  ai_not_configured:'The backend has no Gemini key yet.',
  message_too_long:'That message is too long.',
- invalid_json:'Bad request.',empty_message:'Say something first.'
+ invalid_json:'Bad request.',empty_message:'Say something first.',
+ auth_required:'This backend needs an access token. Add it in Settings.',
+ invalid_token:'The access token is wrong. Check it in Settings.',
+ auth_not_configured:'The backend has no access token yet. Set the JARVIS_ACCESS_TOKEN secret (at least 16 characters) on the Worker.',
+ model_not_configured:'The backend has no Gemini model set (GEMINI_MODEL).',
+ provider_unknown:'The backend is set to an AI provider it does not have.',
+ invalid_mode:'That mode is not known to the backend.',
+ bad_model_output:'The AI gave an unusable answer. Try again.'
 };
 let ctl=null;
 async function postJson(path,body,ms){
  ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),ms||30000);
  try{
-  const res=await fetch(cfg.api+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:ctl.signal});
+  const headers={'Content-Type':'application/json'};
+  if(cfg.token)headers.Authorization='Bearer '+cfg.token; /* access token only; never an AI key */
+  const res=await fetch(cfg.api+path,{method:'POST',headers:headers,body:JSON.stringify(body),signal:ctl.signal});
   if(!res.ok){let code='http_'+res.status;try{code=(await res.json()).error||code;}catch(e){}throw new ApiError(code,res.status);}
   return res;
  }finally{clearTimeout(timer);}
@@ -553,12 +587,65 @@ async function ask(text,lang){
   await new Promise(r=>setTimeout(r,700));
   return demoReply(text,lang);
  }
- const res=await postJson('/chat',{message:text,history:history.slice(-11,-1)});
+ const body={message:text,history:history.slice(-11,-1),lang:lang,mode:cfg.mode};
+ /* college notes are sent only while a college mode is active, and only if the user typed some */
+ if(cfg.mode!=='chat'&&cfg.college.trim())body.profile={extra:cfg.college.trim().slice(0,600)};
+ const res=await postJson('/chat',body);
  return normalize(await res.json());
 }
 
 /* ---------- conversation ---------- */
 const history=[];let busy=false;
+
+/* ---------- local conversation persistence: this browser only, last 200 messages ---------- */
+const CHAT_KEY='jarvis.chat',CHAT_BAD_KEY='jarvis.chat.corrupt',CHAT_MAX=200,CHAT_V=1;
+let chatLog=[];
+function cleanMeta(m){
+ const o={};if(!m||typeof m!=='object')return o;
+ if(typeof m.lang==='string'&&Object.prototype.hasOwnProperty.call(LANG_LABEL,m.lang))o.lang=m.lang;
+ if(m.converted===true)o.converted=true;
+ for(const k of ['heard','heardBy','speech']){if(typeof m[k]==='string'&&m[k])o[k]=m[k].slice(0,4000);}
+ return o;
+}
+function saveChat(){
+ for(let attempt=0;attempt<3;attempt++){
+  try{localStorage.setItem(CHAT_KEY,JSON.stringify({v:CHAT_V,items:chatLog}));return true;}
+  catch(e){if(chatLog.length<=2)return false;chatLog=chatLog.slice(Math.ceil(chatLog.length/2));} /* storage full: drop the oldest half and retry */
+ }
+ return false;
+}
+function persist(role,text,meta){
+ chatLog.push({role:role,text:String(text).slice(0,4000),meta:cleanMeta(meta)});
+ if(chatLog.length>CHAT_MAX)chatLog=chatLog.slice(chatLog.length-CHAT_MAX);
+ saveChat();
+}
+function loadChat(){ /* returns the number restored, or -1 if the saved data was unreadable */
+ let raw=null;
+ try{raw=localStorage.getItem(CHAT_KEY);}catch(e){return 0;}
+ if(!raw)return 0;
+ let d=null;
+ try{d=JSON.parse(raw);}catch(e){d=null;}
+ if(!d||d.v!==CHAT_V||!Array.isArray(d.items)){
+  try{localStorage.setItem(CHAT_BAD_KEY,raw.slice(0,200000));}catch(e){} /* keep one copy of unreadable data for recovery */
+  return -1;
+ }
+ const items=[];
+ for(const it of d.items){
+  if(!it||(it.role!=='user'&&it.role!=='jarvis')||typeof it.text!=='string'||!it.text.trim())continue;
+  items.push({role:it.role,text:it.text.slice(0,4000),meta:cleanMeta(it.meta)});
+ }
+ chatLog=items.slice(-CHAT_MAX);
+ for(const it of chatLog){
+  addMessage(it.role,it.text,it.meta); /* restored messages are only shown, never spoken */
+  history.push({role:it.role,text:it.meta.heard||it.text}); /* the AI gets the original wording, not the converted display */
+ }
+ return chatLog.length;
+}
+function clearSavedChat(){
+ chatLog=[];
+ try{localStorage.removeItem(CHAT_KEY);localStorage.removeItem(CHAT_BAD_KEY);}catch(e){}
+}
+
 async function sendText(raw,opts){
  const text=String(raw||'').trim();
  if(!text||busy)return;
@@ -566,14 +653,15 @@ async function sendText(raw,opts){
  /* opts.display: converted (Tanglish) text shown in the chat; the original recognised text is what the AI receives */
  const conv=!!(opts&&opts.display);
  const lang=conv?'tanglish':detectLang(text);noteLang(lang);
- addMessage('user',conv?opts.display:text,{lang:lang,converted:conv,heard:conv?text:'',heardBy:conv?opts.heardBy:''});history.push({role:'user',text:text});
+ const umeta={lang:lang,converted:conv,heard:conv?text:'',heardBy:conv?opts.heardBy:''};
+ addMessage('user',conv?opts.display:text,umeta);persist('user',conv?opts.display:text,umeta);history.push({role:'user',text:text});
  setState('thinking');
  try{await deliver(await ask(text,lang));}
  catch(e){showError(e);}
  finally{busy=false;}
 }
 async function deliver(r){
- addMessage('jarvis',r.display,{lang:r.lang,speech:r.speech});
+ addMessage('jarvis',r.display,{lang:r.lang,speech:r.speech});persist('jarvis',r.display,{lang:r.lang,speech:r.speech});
  history.push({role:'jarvis',text:r.display});noteLang(r.lang);
  await speakReply(r);
  if(state==='thinking')setState('idle');
@@ -584,7 +672,11 @@ function showError(e){
  const msg=(e instanceof ApiError)?(ERR_TEXT[e.code]||('Backend error: '+e.code)):'Could not reach the backend. '+(e&&e.message||'');
  addMessage('sys',msg);
 }
-function sendMessage(){const t=input.value;input.value='';sendText(t);}
+function sendMessage(){
+ /* never swallow what the user typed while a reply is still being produced */
+ if(busy){setHint('Still working on the last message. Tap Stop to cancel it.');return;}
+ const t=input.value;input.value='';sendText(t);
+}
 
 /* ---------- speech output: ElevenLabs via backend, else browser ---------- */
 let audioEl=null,voices=[];
@@ -615,7 +707,7 @@ async function speakReply(r){
    addMessage('sys','ElevenLabs voice unavailable ('+((e&&e.code)||(e&&e.message)||'error')+'). Using the browser voice.');
   }
  }
- speakBrowser(text);
+ speakBrowser(text,r);
 }
 function playEleven(text,lang){
  return new Promise(async(resolve,reject)=>{
@@ -631,25 +723,55 @@ function playEleven(text,lang){
   }catch(e){reject(e);}
  });
 }
-function speakBrowser(text){
+/* Long replies are spoken in sentence-sized pieces: some Android/Chrome voices stop after ~15 seconds of one utterance. */
+function chunkText(t,max){
+ const sentences=String(t).split(/(?<=[.!?।॥])\s+/).filter(Boolean);
+ const out=[];let cur='';
+ const push=s=>{if(s.trim())out.push(s.trim());};
+ for(const s of sentences){
+  if(s.length>max){ /* one very long sentence: split on spaces */
+   push(cur);cur='';
+   let piece='';
+   for(const w of s.split(/\s+/)){if((piece+' '+w).length>max){push(piece);piece=w;}else piece=piece?piece+' '+w:w;}
+   push(piece);continue;
+  }
+  if((cur+' '+s).trim().length>max){push(cur);cur=s;}else cur=(cur+' '+s).trim();
+ }
+ push(cur);
+ return out.length?out:[String(t)];
+}
+function speakBrowser(text,r){
  if(!('speechSynthesis' in window)){setState('idle');setHint('Speech output unavailable.');return;}
  loadVoices();
- const script=scriptOf(text);
- const v=pickVoice(script);
+ let script=scriptOf(text);
+ let v=pickVoice(script);
+ let note='Speaking…';
  if(script!=='en'&&!v){
-  setState('idle');
-  setHint((script==='te'?'No Telugu':'No Hindi')+' voice is installed on this device, so this reply is text only. Install it in Android settings: Text-to-speech output.');
-  return;
+  const need=script==='te'?'Telugu':'Hindi';
+  /* No voice for this script: if the reply also has a Roman-letter version, read that with an English voice instead of staying silent. */
+  const alt=(r&&r.display&&r.display!==text&&scriptOf(r.display)==='en')?r.display:'';
+  if(alt){
+   text=alt;script='en';v=pickVoice('en');
+   note='No '+need+' voice is installed, so I am reading the Roman-letter text with an English voice.';
+  }else{
+   setState('idle');
+   setHint('No '+need+' voice is installed on this device, so this reply is text only. Install it in Android settings: Text-to-speech output.');
+   return;
+  }
  }
  speechSynthesis.cancel();
- const u=new SpeechSynthesisUtterance(text);
- u.lang=v?v.lang:(script==='te'?'te-IN':script==='hi'?'hi-IN':'en-IN');
- if(v)u.voice=v;
- u.rate=1;
- u.onstart=()=>{setState('speaking');setHint('Speaking…');};
- u.onend=()=>{if(state==='speaking')setState('idle');};
- u.onerror=()=>{if(state==='speaking')setState('idle');};
- speechSynthesis.speak(u);
+ const parts=chunkText(text,180);
+ parts.forEach((part,i)=>{
+  const u=new SpeechSynthesisUtterance(part);
+  u.lang=v?v.lang:(script==='te'?'te-IN':script==='hi'?'hi-IN':'en-IN');
+  if(v)u.voice=v;
+  u.rate=1;
+  if(i===0)u.onstart=()=>{setState('speaking');setHint(note);};
+  const last=i===parts.length-1;
+  u.onend=()=>{if(last&&state==='speaking')setState('idle');};
+  u.onerror=()=>{if(last&&state==='speaking')setState('idle');};
+  speechSynthesis.speak(u);
+ });
 }
 
 /* ---------- voice input A: Gemini audio (record, then send to the backend) ---------- */
@@ -813,18 +935,24 @@ input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing)sendMess
 
 /* ---------- settings sheet ---------- */
 const wrap=$('sheetWrap');
+function applyMode(){$('chatCap').textContent='Conversation'+(cfg.mode!=='chat'?' · '+MODES[cfg.mode]+' mode':'');}
+const TOKEN_RE=/^[\x21-\x7E]*$/; /* a header value: visible ASCII, no spaces */
 function openSheet(){
  $('setApi').value=cfg.api;$('setVin').value=cfg.vin;$('setVout').value=cfg.vout;$('setMlang').value=cfg.mlang;$('setTstyle').value=cfg.tstyle;
+ $('setToken').value=cfg.token;$('setMode').value=cfg.mode;$('setCollege').value=cfg.college;
  $('setSpeech').checked=cfg.showSpeech;$('setLite').checked=cfg.lite;
  wrap.hidden=false;$('btnClose').focus();updateSystem();
 }
 function closeSheet(){
  let api=$('setApi').value.trim().replace(/\/+$/,'');
  if(api&&!/^https:\/\/[^\s/]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(api)){$('probeOut').textContent='Use a full https:// address (no path), or leave empty for demo mode.';return;}
+ const tok=$('setToken').value.trim();
+ if(!TOKEN_RE.test(tok)){$('probeOut').textContent='The access token can only contain visible letters, numbers and symbols, with no spaces.';return;}
  const changed=api!==cfg.api;
  cfg.api=api;cfg.vin=$('setVin').value;cfg.vout=$('setVout').value;cfg.mlang=$('setMlang').value;cfg.tstyle=$('setTstyle').value;
+ cfg.token=tok;cfg.mode=MODES[$('setMode').value]?$('setMode').value:'chat';cfg.college=$('setCollege').value.slice(0,600);
  cfg.showSpeech=$('setSpeech').checked;cfg.lite=$('setLite').checked;
- saveCfg();applyLite();applySpeechVisibility();
+ saveCfg();applyLite();applySpeechVisibility();applyMode();
  wrap.hidden=true;$('btnSettings').focus();
  if(changed)probe();else updateSystem();
 }
@@ -836,9 +964,38 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!wrap.hidden)closeS
 $('btnTest').onclick=async()=>{
  const v=$('setApi').value.trim().replace(/\/+$/,'');
  if(v&&!/^https:\/\/[^\s/]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(v)){$('probeOut').textContent='Use a full https:// address (no path).';return;}
- cfg.api=v;$('probeOut').textContent='Testing…';await probe();
+ const tok=$('setToken').value.trim();
+ if(!TOKEN_RE.test(tok)){$('probeOut').textContent='The access token can only contain visible letters, numbers and symbols, with no spaces.';return;}
+ cfg.api=v;cfg.token=tok;$('probeOut').textContent='Testing…';await probe();
+ /* verify the token without calling the AI */
+ if(cfg.api&&features.reachable){
+  if(!cfg.token){features.note+=' Access token: not entered yet.';}
+  else{
+   try{
+    const r=await fetch(cfg.api+'/auth-check',{headers:{Authorization:'Bearer '+cfg.token}});
+    let code='';try{code=(await r.json()).error||'';}catch(e){}
+    features.note+=r.ok?' Access token: accepted.':' Access token: '+(ERR_TEXT[code]||('rejected ('+(code||r.status)+')'));
+   }catch(e){features.note+=' Access token: could not be checked ('+(e&&e.message||'network')+').';}
+  }
+  updateSystem();
+ }
 };
-$('btnClear').onclick=()=>{msgsEl.textContent='';history.length=0;noteLang('');addMessage('jarvis','Conversation cleared.');};
+$('btnClear').onclick=()=>{msgsEl.textContent='';history.length=0;clearSavedChat();noteLang('');addMessage('jarvis','Conversation cleared.');};
+
+/* Test voice output: reports which voices this device has and speaks a short sample. */
+$('btnVoiceTest').onclick=()=>{
+ const out=$('voiceOut');
+ if(!('speechSynthesis' in window)){out.textContent='This browser has no speech output.';return;}
+ loadVoices();
+ const n=p=>voices.filter(v=>v.lang&&v.lang.toLowerCase().startsWith(p)).length;
+ const te=n('te'),hi=n('hi'),en=n('en');
+ out.textContent='Voices on this device: English '+en+', Telugu '+te+', Hindi '+hi+'.'+(te?'':' No Telugu voice found: install one in Android settings, Text-to-speech output, so Telugu replies can be spoken.');
+ const lang=$('setMlang').value;
+ const sample={'te-IN':'నమస్కారం లక్షిత్, నేను జార్విస్.','hi-IN':'नमस्ते लक्षित, मैं जार्विस हूँ।','en-IN':'Hello Lakshit, this is JARVIS.'}[lang]||'Hello Lakshit.';
+ const sc=scriptOf(sample);
+ if(sc!=='en'&&!pickVoice(sc))return;
+ stopAudioOnly();speakBrowser(sample,null);
+};
 
 /* Test microphone: asks permission, shows a live level for 4 seconds. Works with or without a backend. */
 $('btnMicTest').onclick=async()=>{
@@ -870,8 +1027,13 @@ $('btnMicTest').onclick=async()=>{
 };
 
 /* ---------- start ---------- */
-applyLite();
+applyLite();applyMode();
 addMessage('jarvis','Interface initialized. Voice controls are ready.',{});
+{
+ const restored=loadChat();
+ if(restored>0)addMessage('sys','Restored '+restored+' saved message'+(restored===1?'':'s')+' from this device.');
+ else if(restored<0)addMessage('sys','The saved conversation could not be read, so it was ignored. A copy was kept for recovery.');
+}
 setState('idle');
 setHint('Good day, Lakshit. Tap the mic and speak, or type.');
 updateSystem();
